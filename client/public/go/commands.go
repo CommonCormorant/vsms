@@ -248,7 +248,7 @@ func (m *model) handleInput(text string) tea.Cmd {
 		}
 		return nil
 	case trimmed == "+":
-		m.addLine(styleSys.Render("Share link: " + m.baseURL + "/rt/?sID=" + m.sessionID))
+		m.addRawLine(m.baseURL + "/rt/?sID=" + m.sessionID)
 		return nil
 	case trimmed == "~":
 		m.lines = nil
@@ -309,7 +309,7 @@ func (m *model) handleInput(text string) tea.Cmd {
 	case "/history":
 		m.cmdHistory(rest)
 	case "/invite", "/i":
-		m.addLine(styleSys.Render("Share link: " + m.baseURL + "/rt/?sID=" + m.sessionID))
+		m.addRawLine(m.baseURL + "/rt/?sID=" + m.sessionID)
 	case "/roll":
 		m.cmdRoll(rest)
 	case "/flip":

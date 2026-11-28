@@ -215,15 +215,37 @@ func postJSON(url string, reqBody, respBody any) error {
 }
 
 // verifyTokenSession verifies a name against a token and returns the
-// new session ID. It exits on failure — a wrong name is the user's to
-// retry, not the client's to guess at.
-func verifyTokenSession(baseURL, name, token string) string {
+// new session ID. It returns the error instead of exiting, so the
+// caller can tell a dead token from a mistyped name: the server
+// says "Token expired" for a token that is gone for good, and
+// "Invalid name or token" when the pair simply does not match.
+func verifyTokenSession(baseURL, name, token string) (string, error) {
 	var verified verifyResponse
 	if err := postJSON(baseURL+"/api/auth/verify", verifyRequestPayload{Name: name, Token: token}, &verified); err != nil {
-		fmt.Fprintln(os.Stderr, "auth verify:", err)
-		os.Exit(1)
+		return "", err
 	}
-	return verified.SessionID
+	return verified.SessionID, nil
+}
+
+// failVerify prints a verify failure and exits. A token the server
+// says is expired is dead — the saved link can never succeed, so it
+// is removed (only when it came from ~/retro/verify) and the user is
+// told to start fresh instead of retrying a dead token forever.
+// "Invalid name or token" may just be a mistyped name, so the link
+// is kept for a retry — but the name may also be right and the link
+// stale, so the hint says how to get a fresh one.
+func failVerify(err error, fromFile bool) {
+	msg := err.Error()
+	fmt.Fprintln(os.Stderr, "auth verify:", msg)
+	if strings.Contains(msg, "Token expired") {
+		if fromFile {
+			removeVerify()
+		}
+		fmt.Fprintln(os.Stderr, "That link is dead — run ./rt -auth for a fresh link.")
+	} else if strings.Contains(msg, "Invalid name or token") {
+		fmt.Fprintln(os.Stderr, "If that name is the one you used when the link was made, the link may be stale — run ./rt -auth for a fresh link.")
+	}
+	os.Exit(1)
 }
 
 // askTokenName prompts for the auth name — the keyword/passphrase
@@ -247,8 +269,8 @@ func askTokenName() string {
 // prints the link so it can be copied, tells the user what to do
 // next, and exits — it does NOT verify, connect, or ask for a
 // nickname in this run. A fresh auth discards the old session, so the
-// next run reaches the verify file instead of reconnecting to the old
-// room (a saved session otherwise wins over a verify file).
+// next run completes the verify instead of reconnecting to the old
+// room: a saved session never wins over a pending verify file.
 func createVerifyLink(baseURL string) {
 	name := askTokenName()
 	if name == "" {
@@ -309,7 +331,10 @@ func completeVerify(baseURL string) string {
 		fmt.Fprintln(os.Stderr, "Name can't be empty.")
 		os.Exit(1)
 	}
-	sID := verifyTokenSession(verifyBase, name, token)
+	sID, err := verifyTokenSession(verifyBase, name, token)
+	if err != nil {
+		failVerify(err, true)
+	}
 	removeVerify()
 	saveSession(sID)
 	return sID
@@ -356,38 +381,50 @@ func main() {
 	// Session, in precedence order. Auth is a two-run flow mirroring
 	// the browser's two pages: Run 1 (no session, or -auth/-Auth)
 	// creates a verify link in ~/retro/verify and exits; Run 2 (a
-	// verify link saved, no session) completes it and the server gives
-	// a session. The nickname is only determined after this, when
-	// actually about to connect, so Run 1 never prompts for one.
+	// verify link saved) completes it and the server gives a session.
+	// The nickname is only determined after this, when actually
+	// about to connect, so Run 1 never prompts for one.
 	// -auth/-Auth wins over everything: it means "fresh session".
+	// A pending verify file wins over a saved session: it is an
+	// unfinished auth the user started, and a stale session must
+	// never silently reconnect them to the old room instead of
+	// finishing it — or after a failed verify, which reads as a lie.
 	var sID string
 	if authFlag {
 		// Run 1: a fresh verify link, overwriting any saved one.
 		createVerifyLink(baseURL)
 	} else if urlSID != "" {
 		// A URL with an sID wins and is remembered in ~/retro/session.
+		// An explicit session supersedes any pending verify link.
 		sID = urlSID
 		saveSession(sID)
+		removeVerify()
 	} else if urlToken != "" {
 		// Join with a friend's shared verify link: ask for the name
 		// the token was made for — typed fresh, no default, never
 		// the nickname. The server checks the exact name against
 		// the token, and the token is single-use. This path does NOT
-		// use ~/retro/verify.
+		// use ~/retro/verify, and a session it creates supersedes
+		// any pending verify link.
 		name := askTokenName()
 		if name == "" {
 			fmt.Fprintln(os.Stderr, "Name can't be empty.")
 			os.Exit(1)
 		}
-		sID = verifyTokenSession(baseURL, name, urlToken)
+		var err error
+		sID, err = verifyTokenSession(baseURL, name, urlToken)
+		if err != nil {
+			failVerify(err, false)
+		}
 		saveSession(sID)
-	} else if s := loadSession(); s != "" {
-		// The saved session wins over a verify file, so plain `rt`
-		// connects straight back to the same room.
-		sID = s
+		removeVerify()
 	} else if loadVerify() != "" {
 		// Run 2: a verify link is saved — complete it.
 		sID = completeVerify(baseURL)
+	} else if s := loadSession(); s != "" {
+		// The saved session: plain `rt` connects straight back to
+		// the same room.
+		sID = s
 	} else {
 		// Nothing saved: Run 1, create a verify link.
 		createVerifyLink(baseURL)

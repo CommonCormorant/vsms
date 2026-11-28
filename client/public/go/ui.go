@@ -496,6 +496,22 @@ func (m *model) addLine(s string) {
 	}
 }
 
+// addRawLine appends a line exactly as given — one logical line, no
+// wrapping, no styling, no prefix. It is only for the share link:
+// the URL must reach the terminal as a single line, so the terminal
+// wraps it naturally to the next line (a soft wrap) and copying
+// yields one clean URL. addLine would hard-split it into separate
+// lines via wrapOutput, and a split URL pastes back with newlines
+// in the middle — which is why the browser treated it as a search.
+func (m *model) addRawLine(s string) {
+	atBottom := m.viewport.AtBottom()
+	m.lines = append(m.lines, s)
+	m.viewport.SetContent(strings.Join(m.lines, "\n"))
+	if atBottom {
+		m.viewport.GotoBottom()
+	}
+}
+
 func (m *model) sendRaw(s string) {
 	if m.c == nil {
 		return
