@@ -12,9 +12,12 @@
 // the same way in ~/retro/session, so plain `rt` with no URL reconnects
 // to the same room; a URL with a new sID replaces the saved one.
 // -auth creates a fresh session through the same auth flow as the
-// browser auth page (a name, then the exact name again); plain `rt`
-// with no session saved does the same instead of erroring, so the
-// CLI can auth too.
+// browser auth page (a name, then the exact name again), and prints
+// the verify link the page would show so it can be shared with a
+// friend; plain `rt` with no session saved does the same instead of
+// erroring, so the CLI can auth too. A '<vsms url>/auth2/?token=...'
+// link shared by a friend joins with that token instead — the
+// nickname is the name the token was made for.
 // Incoming images are saved to ~/retro/imgs/; the receiver answers a
 // Y/n prompt first, and the sender picks a file with the /send image
 // picker.
@@ -181,6 +184,18 @@ func postJSON(url string, reqBody, respBody any) error {
 	return json.NewDecoder(resp.Body).Decode(respBody)
 }
 
+// verifyTokenSession verifies a name against a token and returns the
+// new session ID. It exits on failure — a wrong name is the user's to
+// retry, not the client's to guess at.
+func verifyTokenSession(baseURL, name, token string) string {
+	var verified verifyResponse
+	if err := postJSON(baseURL+"/api/auth/verify", verifyRequestPayload{Name: name, Token: token}, &verified); err != nil {
+		fmt.Fprintln(os.Stderr, "auth verify:", err)
+		os.Exit(1)
+	}
+	return verified.SessionID
+}
+
 // createSession runs the browser auth page's flow from the command
 // line: request a token for the name, ask for the exact name again,
 // verify the pair. It returns the new session ID and exits on any
@@ -192,6 +207,11 @@ func createSession(baseURL, name string) string {
 		fmt.Fprintln(os.Stderr, "auth request:", err)
 		os.Exit(1)
 	}
+	// The browser auth page shows this link with a Copy Link button —
+	// share it with a friend and they can join with the same token, if
+	// they also know the exact name. The token is single-use and
+	// expires after 90 minutes, so the link is temporary.
+	fmt.Println("Share link: " + baseURL + "/auth2/?token=" + auth.Token)
 	// The server checks the exact name against the token, so ask for
 	// it again — in the auth page's own words. With no terminal there
 	// is nothing to re-type, so the name itself is verified.
@@ -201,12 +221,7 @@ func createSession(baseURL, name string) string {
 		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 		retyped = strings.TrimSpace(line)
 	}
-	var verified verifyResponse
-	if err := postJSON(baseURL+"/api/auth/verify", verifyRequestPayload{Name: retyped, Token: auth.Token}, &verified); err != nil {
-		fmt.Fprintln(os.Stderr, "auth verify:", err)
-		os.Exit(1)
-	}
-	return verified.SessionID
+	return verifyTokenSession(baseURL, retyped, auth.Token)
 }
 
 // randomNames is the pool for /name with no argument, the same idea as
@@ -228,7 +243,7 @@ func main() {
 
 	// Host: from the URL arg when one is given, else the live VSMS
 	// domain — this is the only host rt is used with.
-	var rawURL, scheme, host, urlSID string
+	var rawURL, scheme, host, urlSID, urlToken string
 	if flag.NArg() >= 1 {
 		rawURL = flag.Arg(0)
 		u, err := url.Parse(rawURL)
@@ -238,6 +253,7 @@ func main() {
 		}
 		scheme, host = u.Scheme, u.Host
 		urlSID = u.Query().Get("sID")
+		urlToken = u.Query().Get("token")
 	}
 	if host == "" {
 		scheme, host = "https", "vsms.gameshiponline.com"
@@ -249,10 +265,13 @@ func main() {
 	// plain `rt` connects straight back to the same room. -auth
 	// always creates a fresh session instead, and so does plain `rt`
 	// when there is no session to reuse — the CLI can auth too, the
-	// same way the browser auth page does.
+	// same way the browser auth page does. A URL arg that is a shared
+	// /auth2/?token= link is verified below, once the nickname (the
+	// name the token was made for) is known; it skips the sID logic
+	// here, and -auth still wins over it.
 	var sID string
 	needAuth := *authFlag
-	if !needAuth {
+	if !needAuth && urlToken == "" {
 		sID = urlSID
 		if sID != "" {
 			saveSession(sID)
@@ -266,7 +285,8 @@ func main() {
 
 	// Nickname: flag wins, then the remembered file, then ask, then guest.
 	// The auth flow uses this same name: when it has to be asked for a
-	// new session, it is asked for in the auth page's own words.
+	// new session — or to verify a shared link — it is asked for in the
+	// auth page's own words.
 	nick := *nickFlag
 	if nick == "" {
 		nick = loadNick()
@@ -275,7 +295,7 @@ func main() {
 		// Only ask when stdin is a terminal; otherwise asking would
 		// block forever on a pipe with no input.
 		if st, err := os.Stdin.Stat(); err == nil && (st.Mode()&os.ModeCharDevice) != 0 {
-			if needAuth {
+			if needAuth || urlToken != "" {
 				fmt.Print("I need a name or keyword or passphrase (don't forget this): ")
 			} else {
 				fmt.Print("Nickname: ")
@@ -288,7 +308,13 @@ func main() {
 		nick = "guest"
 	}
 
-	if needAuth {
+	if urlToken != "" && !*authFlag {
+		// Join with a friend's shared verify link: the token is
+		// theirs, the name is the nickname — the server checks the
+		// exact name against the token, and the token is single-use.
+		sID = verifyTokenSession(baseURL, nick, urlToken)
+		saveSession(sID)
+	} else if needAuth {
 		// Create a new session the way the browser auth page does,
 		// then remember it like any other session.
 		sID = createSession(baseURL, nick)
