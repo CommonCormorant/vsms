@@ -3,7 +3,7 @@
 //
 // Usage:
 //
-//	rt [-nick name] [-auth] ['https://vsms.gameshiponline.com/rt/?sID=...']
+//	rt [-nick name] [-auth|-Auth] ['https://vsms.gameshiponline.com/rt/?sID=...']
 //
 // The URL is only used for its host and its sID; the client then speaks
 // the same WebSocket protocol as RetroTerm. The nickname is remembered
@@ -197,11 +197,32 @@ func verifyTokenSession(baseURL, name, token string) string {
 }
 
 // createSession runs the browser auth page's flow from the command
-// line: request a token for the name, ask for the exact name again,
-// verify the pair. It returns the new session ID and exits on any
-// failure — a wrong re-type is the user's to retry, not the client's
-// to guess at.
-func createSession(baseURL, name string) string {
+// line: ask for the name (step one), request a token for it, ask for
+// the exact name again (step two), verify the pair. It returns the new
+// session ID and the name used, and exits on any failure — a wrong
+// re-type is the user's to retry, not the client's to guess at.
+func createSession(baseURL, knownName string) (string, string) {
+	// Step one is never skipped: the re-type in step two is only
+	// meaningful if the user saw and typed the name here. The known
+	// nickname (from -nick or ~/retro/nick) is the default, accepted
+	// by pressing Enter; typing a name uses that instead. With no
+	// known name there is no default and an empty answer is an error.
+	name := knownName
+	if st, err := os.Stdin.Stat(); err == nil && (st.Mode()&os.ModeCharDevice) != 0 {
+		if knownName != "" {
+			fmt.Printf("I need a name or keyword or passphrase (don't forget this) [%s]: ", knownName)
+		} else {
+			fmt.Print("I need a name or keyword or passphrase (don't forget this): ")
+		}
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		if typed := strings.TrimSpace(line); typed != "" {
+			name = typed
+		}
+	}
+	if name == "" {
+		fmt.Fprintln(os.Stderr, "Name can't be empty.")
+		os.Exit(1)
+	}
 	var auth authResponse
 	if err := postJSON(baseURL+"/api/auth/request", authRequestPayload{Name: name}, &auth); err != nil {
 		fmt.Fprintln(os.Stderr, "auth request:", err)
@@ -212,16 +233,21 @@ func createSession(baseURL, name string) string {
 	// they also know the exact name. The token is single-use and
 	// expires after 90 minutes, so the link is temporary.
 	fmt.Println("Share link: " + baseURL + "/auth2/?token=" + auth.Token)
-	// The server checks the exact name against the token, so ask for
-	// it again — in the auth page's own words. With no terminal there
-	// is nothing to re-type, so the name itself is verified.
+	// Step two: the server checks the exact name against the token,
+	// so ask for it again — in the auth page's own words. An empty
+	// re-type is an error here, not a server call. With no terminal
+	// there is nothing to re-type, so the name itself is verified.
 	retyped := name
 	if st, err := os.Stdin.Stat(); err == nil && (st.Mode()&os.ModeCharDevice) != 0 {
 		fmt.Print("Ok. Remember a moment ago you typed something in, do that again: ")
 		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 		retyped = strings.TrimSpace(line)
 	}
-	return verifyTokenSession(baseURL, retyped, auth.Token)
+	if retyped == "" {
+		fmt.Fprintln(os.Stderr, "Name can't be empty.")
+		os.Exit(1)
+	}
+	return verifyTokenSession(baseURL, retyped, auth.Token), name
 }
 
 // randomNames is the pool for /name with no argument, the same idea as
@@ -238,7 +264,9 @@ func randomNick() string {
 
 func main() {
 	nickFlag := flag.String("nick", "", "nickname to use")
-	authFlag := flag.Bool("auth", false, "create a new session via the auth flow")
+	var authFlag bool
+	flag.BoolVar(&authFlag, "auth", false, "create a new session via the auth flow")
+	flag.BoolVar(&authFlag, "Auth", false, "create a new session via the auth flow")
 	flag.Parse()
 
 	// Host: from the URL arg when one is given, else the live VSMS
@@ -270,7 +298,7 @@ func main() {
 	// name the token was made for) is known; it skips the sID logic
 	// here, and -auth still wins over it.
 	var sID string
-	needAuth := *authFlag
+	needAuth := authFlag
 	if !needAuth && urlToken == "" {
 		sID = urlSID
 		if sID != "" {
@@ -283,19 +311,20 @@ func main() {
 		}
 	}
 
-	// Nickname: flag wins, then the remembered file, then ask, then guest.
-	// The auth flow uses this same name: when it has to be asked for a
-	// new session — or to verify a shared link — it is asked for in the
-	// auth page's own words.
+	// Nickname: flag wins, then the remembered file. When a new session
+	// is being created the auth flow asks for the name itself (step one,
+	// showing this nickname as the default), so it is not asked for
+	// here; a shared verify link uses the same name, asked for in the
+	// auth page's own words. Otherwise ask, then guest.
 	nick := *nickFlag
 	if nick == "" {
 		nick = loadNick()
 	}
-	if nick == "" {
+	if nick == "" && !needAuth {
 		// Only ask when stdin is a terminal; otherwise asking would
 		// block forever on a pipe with no input.
 		if st, err := os.Stdin.Stat(); err == nil && (st.Mode()&os.ModeCharDevice) != 0 {
-			if needAuth || urlToken != "" {
+			if urlToken != "" {
 				fmt.Print("I need a name or keyword or passphrase (don't forget this): ")
 			} else {
 				fmt.Print("Nickname: ")
@@ -304,11 +333,11 @@ func main() {
 			nick = strings.TrimSpace(line)
 		}
 	}
-	if nick == "" {
+	if nick == "" && !needAuth {
 		nick = "guest"
 	}
 
-	if urlToken != "" && !*authFlag {
+	if urlToken != "" && !authFlag {
 		// Join with a friend's shared verify link: the token is
 		// theirs, the name is the nickname — the server checks the
 		// exact name against the token, and the token is single-use.
@@ -316,8 +345,11 @@ func main() {
 		saveSession(sID)
 	} else if needAuth {
 		// Create a new session the way the browser auth page does,
-		// then remember it like any other session.
-		sID = createSession(baseURL, nick)
+		// then remember it like any other session. createSession
+		// asks for the name (step one) and returns the name used.
+		var name string
+		sID, name = createSession(baseURL, nick)
+		nick = name
 		saveSession(sID)
 	}
 
