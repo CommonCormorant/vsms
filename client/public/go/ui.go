@@ -957,7 +957,12 @@ func (m model) View() string {
 	if m.errMsg != "" {
 		status += " · " + m.errMsg
 	}
-	b.WriteString(styleDim.Render(status))
+	// MaxWidth truncates the status at the right edge instead of
+	// wrapping it: the status is the one line allowed to run past
+	// the margin, and a wrap here pushes the frame 1 line over
+	// the terminal height, which costs the top line (the live row).
+	// Cut off is fine; wrapping is not.
+	b.WriteString(styleDim.MaxWidth(m.width).Render(status))
 	out := b.String()
 	// Both themes paint their background full-screen, so the client
 	// reads the same in any terminal: black in night mode, white in
