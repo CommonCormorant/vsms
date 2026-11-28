@@ -38,4 +38,12 @@ func TestConnectDialErrorSurfacesHTTPStatus(t *testing.T) {
 	if !strings.Contains(err.Error(), "bad handshake") {
 		t.Fatalf("error should keep gorilla's reason, got: %v", err)
 	}
+	// The error names the session by its human page URL, never the
+	// wss:// dial URL — no human uses a wss:// link.
+	if !strings.Contains(err.Error(), "/rt/?sID="+testSID) {
+		t.Fatalf("error should carry the human page URL, got: %v", err)
+	}
+	if strings.Contains(err.Error(), "wss://") || strings.Contains(err.Error(), "ws://") {
+		t.Fatalf("error must not show the wss:// dial URL, got: %v", err)
+	}
 }

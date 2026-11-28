@@ -138,6 +138,22 @@ func originFor(wsURL string) string {
 // connect dials the WS endpoint, runs the handshake, registers nick, and
 // returns the client, the final nickname the server assigned, and any
 // chat messages that arrived early (WELCOME can land before REGISTERED).
+// pageURLFor returns the human page URL for a ws:// or wss:// dial URL:
+// the https page a person opens for the session, not the machine's
+// wss:// dial URL. No human uses a wss:// link, so no user-facing
+// error ever shows one.
+func pageURLFor(wsURL string) string {
+	u, err := url.Parse(wsURL)
+	if err != nil {
+		return wsURL
+	}
+	scheme := "https"
+	if u.Scheme == "ws" {
+		scheme = "http"
+	}
+	return scheme + "://" + u.Host + "/rt/?sID=" + u.Query().Get("sID")
+}
+
 func connect(wsURL, nick string) (*client, string, []chatMessage, error) {
 	// ProxyFromEnvironment is the standard Go behaviour: a proxy is
 	// used only when the environment defines one (HTTPS_PROXY and
@@ -167,12 +183,15 @@ func connect(wsURL, nick string) (*client, string, []chatMessage, error) {
 			status := resp.StatusCode
 			body, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
+			// The error names the session by its human page URL, not
+			// the wss:// dial URL — no human uses a wss:// link.
+			pageURL := pageURLFor(wsURL)
 			if trimmed := strings.TrimSpace(string(body)); trimmed != "" {
-				return nil, "", nil, fmt.Errorf("dial %s: %w (HTTP %d: %s)", wsURL, err, status, trimmed)
+				return nil, "", nil, fmt.Errorf("dial %s: %w (HTTP %d: %s)", pageURL, err, status, trimmed)
 			}
-			return nil, "", nil, fmt.Errorf("dial %s: %w (HTTP %d)", wsURL, err, status)
+			return nil, "", nil, fmt.Errorf("dial %s: %w (HTTP %d)", pageURL, err, status)
 		}
-		return nil, "", nil, fmt.Errorf("dial %s: %w", wsURL, err)
+		return nil, "", nil, fmt.Errorf("dial %s: %w", pageURLFor(wsURL), err)
 	}
 	c := &client{conn: conn, recv: make(chan chatMessage, 64), errCh: make(chan error, 1)}
 	if u, err := url.Parse(wsURL); err == nil {
