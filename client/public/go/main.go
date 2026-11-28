@@ -14,10 +14,13 @@
 // -auth creates a fresh session through the same auth flow as the
 // browser auth page (a name, then the exact name again), and prints
 // the verify link the page would show so it can be shared with a
-// friend; plain `rt` with no session saved does the same instead of
-// erroring, so the CLI can auth too. A '<vsms url>/auth2/?token=...'
-// link shared by a friend joins with that token instead — the
-// nickname is the name the token was made for.
+// friend, or so the user can copy it and finish in a browser; plain
+// `rt` with no session saved does the same instead of erroring, so the
+// CLI can auth too. A '<vsms url>/auth2/?token=...' link shared by a
+// friend joins with that token instead, once the name it was made for
+// is typed. The auth name (the keyword/passphrase) is separate from
+// the nickname (the chat display name): it is always typed fresh,
+// never a default, never saved.
 // Incoming images are saved to ~/retro/imgs/; the receiver answers a
 // Y/n prompt first, and the sender picks a file with the /send image
 // picker.
@@ -196,29 +199,32 @@ func verifyTokenSession(baseURL, name, token string) string {
 	return verified.SessionID
 }
 
-// createSession runs the browser auth page's flow from the command
-// line: ask for the name (step one), request a token for it, ask for
-// the exact name again (step two), verify the pair. It returns the new
-// session ID and the name used, and exits on any failure — a wrong
-// re-type is the user's to retry, not the client's to guess at.
-func createSession(baseURL, knownName string) (string, string) {
-	// Step one is never skipped: the re-type in step two is only
-	// meaningful if the user saw and typed the name here. The known
-	// nickname (from -nick or ~/retro/nick) is the default, accepted
-	// by pressing Enter; typing a name uses that instead. With no
-	// known name there is no default and an empty answer is an error.
-	name := knownName
+// askTokenName prompts for the auth name — the keyword/passphrase
+// the token is made for. It is typed fresh every time, with NO
+// default, no matter what -nick says or what ~/retro/nick holds: the
+// nickname is a chat display name and has nothing to do with it, and
+// the auth name is never saved to a file. Returns "" when stdin is
+// not a terminal.
+func askTokenName() string {
 	if st, err := os.Stdin.Stat(); err == nil && (st.Mode()&os.ModeCharDevice) != 0 {
-		if knownName != "" {
-			fmt.Printf("I need a name or keyword or passphrase (don't forget this) [%s]: ", knownName)
-		} else {
-			fmt.Print("I need a name or keyword or passphrase (don't forget this): ")
-		}
+		fmt.Print("I need a name or keyword or passphrase (don't forget this): ")
 		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		if typed := strings.TrimSpace(line); typed != "" {
-			name = typed
-		}
+		return strings.TrimSpace(line)
 	}
+	return ""
+}
+
+// createSession runs the browser auth page's flow from the command
+// line: ask for the auth name (step one), request a token for it, ask
+// for the exact name again (step two), verify the pair. The auth name
+// is separate from the nickname — always asked, never a default,
+// never saved. It returns the new session ID and exits on any
+// failure — a wrong re-type is the user's to retry, not the client's
+// to guess at.
+func createSession(baseURL string) string {
+	// Step one: always ask, no default. An empty answer is an error
+	// here, not a server call.
+	name := askTokenName()
 	if name == "" {
 		fmt.Fprintln(os.Stderr, "Name can't be empty.")
 		os.Exit(1)
@@ -230,8 +236,9 @@ func createSession(baseURL, knownName string) (string, string) {
 	}
 	// The browser auth page shows this link with a Copy Link button —
 	// share it with a friend and they can join with the same token, if
-	// they also know the exact name. The token is single-use and
-	// expires after 90 minutes, so the link is temporary.
+	// they also know the exact name, or copy it and finish the process
+	// in a browser. The token is single-use and expires after 90
+	// minutes, so the link is temporary.
 	fmt.Println("Share link: " + baseURL + "/auth2/?token=" + auth.Token)
 	// Step two: the server checks the exact name against the token,
 	// so ask for it again — in the auth page's own words. An empty
@@ -247,7 +254,7 @@ func createSession(baseURL, knownName string) (string, string) {
 		fmt.Fprintln(os.Stderr, "Name can't be empty.")
 		os.Exit(1)
 	}
-	return verifyTokenSession(baseURL, retyped, auth.Token), name
+	return verifyTokenSession(baseURL, retyped, auth.Token)
 }
 
 // randomNames is the pool for /name with no argument, the same idea as
@@ -294,9 +301,9 @@ func main() {
 	// always creates a fresh session instead, and so does plain `rt`
 	// when there is no session to reuse — the CLI can auth too, the
 	// same way the browser auth page does. A URL arg that is a shared
-	// /auth2/?token= link is verified below, once the nickname (the
-	// name the token was made for) is known; it skips the sID logic
-	// here, and -auth still wins over it.
+	// /auth2/?token= link is verified below, once the name it was made
+	// for is typed; it skips the sID logic here, and -auth still wins
+	// over it.
 	var sID string
 	needAuth := authFlag
 	if !needAuth && urlToken == "" {
@@ -311,45 +318,43 @@ func main() {
 		}
 	}
 
-	// Nickname: flag wins, then the remembered file. When a new session
-	// is being created the auth flow asks for the name itself (step one,
-	// showing this nickname as the default), so it is not asked for
-	// here; a shared verify link uses the same name, asked for in the
-	// auth page's own words. Otherwise ask, then guest.
+	// Nickname: flag wins, then the remembered file, then ask, then
+	// guest. This is only the chat display name — it has nothing to do
+	// with the auth name, which the auth flow asks for separately,
+	// always with no default.
 	nick := *nickFlag
 	if nick == "" {
 		nick = loadNick()
 	}
-	if nick == "" && !needAuth {
+	if nick == "" {
 		// Only ask when stdin is a terminal; otherwise asking would
 		// block forever on a pipe with no input.
 		if st, err := os.Stdin.Stat(); err == nil && (st.Mode()&os.ModeCharDevice) != 0 {
-			if urlToken != "" {
-				fmt.Print("I need a name or keyword or passphrase (don't forget this): ")
-			} else {
-				fmt.Print("Nickname: ")
-			}
+			fmt.Print("Nickname: ")
 			line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 			nick = strings.TrimSpace(line)
 		}
 	}
-	if nick == "" && !needAuth {
+	if nick == "" {
 		nick = "guest"
 	}
 
 	if urlToken != "" && !authFlag {
-		// Join with a friend's shared verify link: the token is
-		// theirs, the name is the nickname — the server checks the
-		// exact name against the token, and the token is single-use.
-		sID = verifyTokenSession(baseURL, nick, urlToken)
+		// Join with a friend's shared verify link: ask for the name
+		// the token was made for — typed fresh, no default, never
+		// the nickname. The server checks the exact name against
+		// the token, and the token is single-use.
+		name := askTokenName()
+		if name == "" {
+			fmt.Fprintln(os.Stderr, "Name can't be empty.")
+			os.Exit(1)
+		}
+		sID = verifyTokenSession(baseURL, name, urlToken)
 		saveSession(sID)
 	} else if needAuth {
 		// Create a new session the way the browser auth page does,
-		// then remember it like any other session. createSession
-		// asks for the name (step one) and returns the name used.
-		var name string
-		sID, name = createSession(baseURL, nick)
-		nick = name
+		// then remember it like any other session.
+		sID = createSession(baseURL)
 		saveSession(sID)
 	}
 
