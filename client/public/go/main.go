@@ -214,6 +214,29 @@ func postJSON(url string, reqBody, respBody any) error {
 	return json.NewDecoder(resp.Body).Decode(respBody)
 }
 
+// freshSessionWait is the pause after a fresh verify before the
+// first WebSocket dial. The server validates a session with
+// UPDATE sessions SET last_seen_at = NOW() WHERE session_id = ?
+// and counts rows *changed* (its MySQL DSN has no
+// clientFoundRows=true), while last_seen_at is second-precision —
+// so a dial landing in the same wall-clock second as the verify's
+// INSERT changes nothing, the server judges the brand-new session
+// invalid, and answers 401 "Invalid session". The browser never
+// hits this: its redirect + page load + JS startup push its dial
+// into a later second. A fixed 1.1s always crosses a second
+// boundary, so the dial lands in a new second and validates. This
+// is a wait, not a retry: the dial still happens exactly once, and
+// it applies only to freshly verified sessions — a saved session
+// reconnecting later needs no wait.
+const freshSessionWait = 1100 * time.Millisecond
+
+// waitForFreshSession pauses after a fresh verify so the first dial
+// lands in a later second than the server's INSERT (see
+// freshSessionWait). Call it on the fresh-verify paths only.
+func waitForFreshSession() {
+	time.Sleep(freshSessionWait)
+}
+
 // verifyTokenSession verifies a name against a token and returns the
 // new session ID. It returns the error instead of exiting, so the
 // caller can tell a dead token from a mistyped name: the server
@@ -335,6 +358,7 @@ func completeVerify(baseURL string) string {
 	if err != nil {
 		failVerify(err, true)
 	}
+	waitForFreshSession()
 	removeVerify()
 	saveSession(sID)
 	return sID
@@ -416,6 +440,7 @@ func main() {
 		if err != nil {
 			failVerify(err, false)
 		}
+		waitForFreshSession()
 		saveSession(sID)
 		removeVerify()
 	} else if loadVerify() != "" {
