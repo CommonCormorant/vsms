@@ -25,9 +25,11 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -154,8 +156,22 @@ func connect(wsURL, nick string) (*client, string, []chatMessage, error) {
 	if origin := originFor(wsURL); origin != "" {
 		hdr.Set("Origin", origin)
 	}
-	conn, _, err := dialer.Dial(wsURL, hdr)
+	conn, resp, err := dialer.Dial(wsURL, hdr)
 	if err != nil {
+		// A rejected upgrade is a plain HTTP status (401 Invalid
+		// session, 403 bad Origin), and gorilla reports it only as
+		// "bad handshake". Surface the status and the server's body
+		// so the error says *why* the server refused, instead of
+		// hiding it behind a bare handshake failure.
+		if resp != nil {
+			status := resp.StatusCode
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if trimmed := strings.TrimSpace(string(body)); trimmed != "" {
+				return nil, "", nil, fmt.Errorf("dial %s: %w (HTTP %d: %s)", wsURL, err, status, trimmed)
+			}
+			return nil, "", nil, fmt.Errorf("dial %s: %w (HTTP %d)", wsURL, err, status)
+		}
 		return nil, "", nil, fmt.Errorf("dial %s: %w", wsURL, err)
 	}
 	c := &client{conn: conn, recv: make(chan chatMessage, 64), errCh: make(chan error, 1)}
