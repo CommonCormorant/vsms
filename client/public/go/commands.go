@@ -757,7 +757,7 @@ func saveProfile(bio string) {
 // are in the source (a pasted emoji hides its ZWJ and variation
 // selectors): 🇺🇸 US, 🇺🇲 US Minor Outlying Islands, 🚩 red, 🏴‍☠️
 // pirate, 🏳️ white, 🏴 black, 🎌 crossed flags, 🏁 chequered,
-// 🇦🇶 Antarctica, 🏳️‍🌈 rainbow, 🏳️‍⚧️ trans.
+// 🇦🇶 Antarctica.
 const (
 	flagUS         = "\U0001F1FA\U0001F1F8"
 	flagUM         = "\U0001F1FA\U0001F1F2"
@@ -768,8 +768,6 @@ const (
 	flagCrossed    = "\U0001F38C"
 	flagChequered  = "\U0001F3C1"
 	flagAntarctica = "\U0001F1E6\U0001F1F6"
-	flagRainbow    = "\U0001F3F3\uFE0F\u200D\U0001F308"
-	flagTrans      = "\U0001F3F3\uFE0F\u200D\u26A7\uFE0F"
 )
 
 // resolveFlag turns a /flag argument into an emoji. Resolution is
@@ -809,10 +807,6 @@ func resolveFlag(arg string) (string, bool) {
 		return flagChequered, true
 	case "antarctica":
 		return flagAntarctica, true
-	case "rainbow":
-		return flagRainbow, true
-	case "trans":
-		return flagTrans, true
 	}
 	lower := strings.ToLower(arg)
 	if len(lower) == 2 && lower[0] >= 'a' && lower[0] <= 'z' && lower[1] >= 'a' && lower[1] <= 'z' {
@@ -842,7 +836,7 @@ func isFlag(emoji string) bool {
 	}
 	switch emoji {
 	case flagRed, flagPirate, flagWhite, flagBlack, flagCrossed,
-		flagChequered, flagRainbow, flagTrans:
+		flagChequered:
 		return true
 	}
 	// Bare white flag without its variation selector is the same flag.

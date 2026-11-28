@@ -457,7 +457,7 @@ function isReservedNickname(name) {
 // written as escapes so the ZWJ / variation-selector sequences survive
 // editing intact (US flag, US Minor Outlying Islands flag, red flag,
 // pirate flag, white flag, black flag, crossed flags, chequered flag,
-// Antarctica flag, rainbow flag, trans flag).
+// Antarctica flag).
 const FLAG_ALIASES = {
     'usa': '\u{1F1FA}\u{1F1F8}',
     'america': '\u{1F1FA}\u{1F1F8}',
@@ -472,9 +472,7 @@ const FLAG_ALIASES = {
     'checkered': '\u{1F3C1}',
     'chequered': '\u{1F3C1}',
     'finish': '\u{1F3C1}',
-    'antarctica': '\u{1F1E6}\u{1F1F6}',
-    'rainbow': '\u{1F3F3}\uFE0F\u200D\uD83C\uDF08',
-    'trans': '\u{1F3F3}\uFE0F\u200D\u26A7\uFE0F'
+    'antarctica': '\u{1F1E6}\u{1F1F6}'
 };
 
 // The named flags, for isFlag.
@@ -484,9 +482,7 @@ const NAMED_FLAGS = [
     '\u{1F3F3}\uFE0F', // white flag
     '\u{1F3C1}', // chequered flag
     '\u{1F38C}', // crossed flags
-    '\u{1F3F4}\u200D\u2620\uFE0F', // pirate flag
-    '\u{1F3F3}\uFE0F\u200D\uD83C\uDF08', // rainbow flag
-    '\u{1F3F3}\uFE0F\u200D\u26A7\uFE0F' // trans flag
+    '\u{1F3F4}\u200D\u2620\uFE0F' // pirate flag
 ];
 
 // Resolve a /flag argument to a flag emoji, or null when it isn't one.
@@ -2361,7 +2357,7 @@ function showHelp() {
     addMessageToChat(`Available commands:
         <br>/name [new_name] - Change your nickname (leave empty for random).
         <br>/profile [bio] - Set your profile bio (leave empty to view).
-        <br>/flag [text or emoji] - Set the flag on your profile, shown in /whois and the room bar. Country codes (us, gb, aq) and names (usa, red, pirate, white, black, jp2, final lap, rainbow, trans) work, or paste an emoji.
+        <br>/flag [text or emoji] - Set the flag on your profile, shown in /whois and the room bar. Country codes (us, gb, aq) and names (usa, red, pirate, white, black, jp2, final lap) work, or paste an emoji.
         <br>/whoami - Display your current user info.
         <br>/whois [nickname] - Look up a user's info.
         <br>/alone - Check who is currently in the session.
