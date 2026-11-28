@@ -379,7 +379,13 @@ func (m *model) layout() {
 	if m.ddOpen {
 		used += ddHeight
 	}
-	h := m.height - used
+	// One-line safety margin: the frame is budgeted to exactly the
+	// terminal height, but the live row and the status line have no
+	// width limit — if either wraps (long roster, long status or
+	// error), the frame goes one line over and Bubble Tea drops the
+	// top line, which is the live row. Keeping one line spare means
+	// a single-line overflow can never cost the live row.
+	h := m.height - used - 1
 	if h < 1 {
 		h = 1
 	}
