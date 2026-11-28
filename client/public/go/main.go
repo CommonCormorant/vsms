@@ -11,14 +11,16 @@
 // settings) and reused across sessions, and the session ID is remembered
 // the same way in ~/retro/session, so plain `rt` with no URL reconnects
 // to the same room; a URL with a new sID replaces the saved one.
-// -auth creates a fresh session through the same auth flow as the
-// browser auth page (a name, then the exact name again), and prints
-// the verify link the page would show so it can be shared with a
-// friend, or so the user can copy it and finish in a browser; plain
-// `rt` with no session saved does the same instead of erroring, so the
-// CLI can auth too. A '<vsms url>/auth2/?token=...' link shared by a
-// friend joins with that token instead, once the name it was made for
-// is typed. The auth name (the keyword/passphrase) is separate from
+// Auth is a two-run flow mirroring the browser's two pages. Run 1
+// (no session saved, or -auth/-Auth) asks for the auth name, requests
+// a token, saves the verify link to ~/retro/verify, prints it so it
+// can be copied or finished in a browser, and exits. Run 2 (plain
+// `rt` with a verify file saved) loads the token from that file, asks
+// for the name again, verifies, and on success the server gives a
+// session: rt removes ~/retro/verify and saves the session to
+// ~/retro/session instead. A '<vsms url>/auth2/?token=...' link shared
+// by a friend joins with that token instead, once the name it was made
+// for is typed. The auth name (the keyword/passphrase) is separate from
 // the nickname (the chat display name): it is always typed fresh,
 // never a default, never saved.
 // Incoming images are saved to ~/retro/imgs/; the receiver answers a
@@ -141,6 +143,31 @@ func saveSession(sID string) {
 	os.WriteFile(sessionPath(), []byte(sID+"\n"), 0o644)
 }
 
+// verifyPath is where the saved verify link lives: the CLI equivalent
+// of the browser carrying the token from part 1 to part 2 in the link
+// URL. Run 1 writes the full link here; Run 2 reads the token back
+// from it, verifies, and removes it once the server gives a session.
+func verifyPath() string { return filepath.Join(homeDir(), "retro", "verify") }
+
+func loadVerify() string {
+	b, err := os.ReadFile(verifyPath())
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func saveVerify(link string) {
+	if err := os.MkdirAll(filepath.Dir(verifyPath()), 0o755); err != nil {
+		return
+	}
+	os.WriteFile(verifyPath(), []byte(link+"\n"), 0o644)
+}
+
+func removeVerify() {
+	os.Remove(verifyPath())
+}
+
 // authRequestPayload / authResponse mirror the server's
 // AuthRequestPayload / AuthResponse; verifyRequestPayload /
 // verifyResponse mirror VerifyRequestPayload / VerifyResponse.
@@ -214,16 +241,15 @@ func askTokenName() string {
 	return ""
 }
 
-// createSession runs the browser auth page's flow from the command
-// line: ask for the auth name (step one), request a token for it, ask
-// for the exact name again (step two), verify the pair. The auth name
-// is separate from the nickname — always asked, never a default,
-// never saved. It returns the new session ID and exits on any
-// failure — a wrong re-type is the user's to retry, not the client's
-// to guess at.
-func createSession(baseURL string) string {
-	// Step one: always ask, no default. An empty answer is an error
-	// here, not a server call.
+// createVerifyLink is Run 1 of the two-run auth flow: ask for the
+// auth name, request a token for it, and save the verify link to
+// ~/retro/verify so a later run (or a browser) can finish it. It
+// prints the link so it can be copied, tells the user what to do
+// next, and exits — it does NOT verify, connect, or ask for a
+// nickname in this run. A fresh auth discards the old session, so the
+// next run reaches the verify file instead of reconnecting to the old
+// room (a saved session otherwise wins over a verify file).
+func createVerifyLink(baseURL string) {
 	name := askTokenName()
 	if name == "" {
 		fmt.Fprintln(os.Stderr, "Name can't be empty.")
@@ -234,27 +260,59 @@ func createSession(baseURL string) string {
 		fmt.Fprintln(os.Stderr, "auth request:", err)
 		os.Exit(1)
 	}
+	link := baseURL + "/auth2/?token=" + auth.Token
+	saveVerify(link)
+	os.Remove(sessionPath())
 	// The browser auth page shows this link with a Copy Link button —
 	// share it with a friend and they can join with the same token, if
 	// they also know the exact name, or copy it and finish the process
 	// in a browser. The token is single-use and expires after 90
 	// minutes, so the link is temporary.
-	fmt.Println("Share link: " + baseURL + "/auth2/?token=" + auth.Token)
-	// Step two: the server checks the exact name against the token,
-	// so ask for it again — in the auth page's own words. An empty
-	// re-type is an error here, not a server call. With no terminal
-	// there is nothing to re-type, so the name itself is verified.
-	retyped := name
-	if st, err := os.Stdin.Stat(); err == nil && (st.Mode()&os.ModeCharDevice) != 0 {
-		fmt.Print("Ok. Remember a moment ago you typed something in, do that again: ")
-		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		retyped = strings.TrimSpace(line)
+	fmt.Println("Share link: " + link)
+	fmt.Println("Run ./rt again and enter the name to join, or open the link in a browser.")
+	os.Exit(0)
+}
+
+// completeVerify is Run 2 of the two-run auth flow: load the token
+// from ~/retro/verify, ask for the auth name again (the remembered
+// token — Auth2 behavior), and verify the pair. On success the server
+// gives a session, so rt removes ~/retro/verify and saves the session
+// to ~/retro/session instead, and returns the session ID. On failure
+// the verify file is KEPT — the server only deletes the token on
+// success — so the user can retry with the right name.
+func completeVerify(baseURL string) string {
+	link := strings.TrimSpace(loadVerify())
+	var token, verifyBase string
+	if u, err := url.Parse(link); err == nil && u.Query().Get("token") != "" {
+		token = u.Query().Get("token")
+		if u.Host != "" {
+			sch := u.Scheme
+			if sch == "" {
+				sch = "https"
+			}
+			verifyBase = sch + "://" + u.Host
+		}
+	} else if link != "" && !strings.ContainsAny(link, " :/?#") {
+		// A bare token, no link around it.
+		token = link
 	}
-	if retyped == "" {
+	if token == "" {
+		fmt.Fprintln(os.Stderr, "Saved verify link is invalid.")
+		removeVerify()
+		os.Exit(1)
+	}
+	if verifyBase == "" {
+		verifyBase = baseURL
+	}
+	name := askTokenName()
+	if name == "" {
 		fmt.Fprintln(os.Stderr, "Name can't be empty.")
 		os.Exit(1)
 	}
-	return verifyTokenSession(baseURL, retyped, auth.Token)
+	sID := verifyTokenSession(verifyBase, name, token)
+	removeVerify()
+	saveSession(sID)
+	return sID
 }
 
 // randomNames is the pool for /name with no argument, the same idea as
@@ -295,27 +353,44 @@ func main() {
 	}
 	baseURL := fmt.Sprintf("%s://%s", scheme, host)
 
-	// Session: a URL arg with an sID wins and is remembered in
-	// ~/retro/session; otherwise the saved session is reused, so
-	// plain `rt` connects straight back to the same room. -auth
-	// always creates a fresh session instead, and so does plain `rt`
-	// when there is no session to reuse — the CLI can auth too, the
-	// same way the browser auth page does. A URL arg that is a shared
-	// /auth2/?token= link is verified below, once the name it was made
-	// for is typed; it skips the sID logic here, and -auth still wins
-	// over it.
+	// Session, in precedence order. Auth is a two-run flow mirroring
+	// the browser's two pages: Run 1 (no session, or -auth/-Auth)
+	// creates a verify link in ~/retro/verify and exits; Run 2 (a
+	// verify link saved, no session) completes it and the server gives
+	// a session. The nickname is only determined after this, when
+	// actually about to connect, so Run 1 never prompts for one.
+	// -auth/-Auth wins over everything: it means "fresh session".
 	var sID string
-	needAuth := authFlag
-	if !needAuth && urlToken == "" {
+	if authFlag {
+		// Run 1: a fresh verify link, overwriting any saved one.
+		createVerifyLink(baseURL)
+	} else if urlSID != "" {
+		// A URL with an sID wins and is remembered in ~/retro/session.
 		sID = urlSID
-		if sID != "" {
-			saveSession(sID)
-		} else {
-			sID = loadSession()
-			if sID == "" {
-				needAuth = true
-			}
+		saveSession(sID)
+	} else if urlToken != "" {
+		// Join with a friend's shared verify link: ask for the name
+		// the token was made for — typed fresh, no default, never
+		// the nickname. The server checks the exact name against
+		// the token, and the token is single-use. This path does NOT
+		// use ~/retro/verify.
+		name := askTokenName()
+		if name == "" {
+			fmt.Fprintln(os.Stderr, "Name can't be empty.")
+			os.Exit(1)
 		}
+		sID = verifyTokenSession(baseURL, name, urlToken)
+		saveSession(sID)
+	} else if s := loadSession(); s != "" {
+		// The saved session wins over a verify file, so plain `rt`
+		// connects straight back to the same room.
+		sID = s
+	} else if loadVerify() != "" {
+		// Run 2: a verify link is saved — complete it.
+		sID = completeVerify(baseURL)
+	} else {
+		// Nothing saved: Run 1, create a verify link.
+		createVerifyLink(baseURL)
 	}
 
 	// Nickname: flag wins, then the remembered file, then ask, then
@@ -337,25 +412,6 @@ func main() {
 	}
 	if nick == "" {
 		nick = "guest"
-	}
-
-	if urlToken != "" && !authFlag {
-		// Join with a friend's shared verify link: ask for the name
-		// the token was made for — typed fresh, no default, never
-		// the nickname. The server checks the exact name against
-		// the token, and the token is single-use.
-		name := askTokenName()
-		if name == "" {
-			fmt.Fprintln(os.Stderr, "Name can't be empty.")
-			os.Exit(1)
-		}
-		sID = verifyTokenSession(baseURL, name, urlToken)
-		saveSession(sID)
-	} else if needAuth {
-		// Create a new session the way the browser auth page does,
-		// then remember it like any other session.
-		sID = createSession(baseURL)
-		saveSession(sID)
 	}
 
 	wsScheme := "wss"
