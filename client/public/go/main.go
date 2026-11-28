@@ -3,7 +3,7 @@
 //
 // Usage:
 //
-//	rt [-nick name] ['https://vsms.gameshiponline.com/rt/?sID=...']
+//	rt [-nick name] [-auth] ['https://vsms.gameshiponline.com/rt/?sID=...']
 //
 // The URL is only used for its host and its sID; the client then speaks
 // the same WebSocket protocol as RetroTerm. The nickname is remembered
@@ -11,6 +11,10 @@
 // settings) and reused across sessions, and the session ID is remembered
 // the same way in ~/retro/session, so plain `rt` with no URL reconnects
 // to the same room; a URL with a new sID replaces the saved one.
+// -auth creates a fresh session through the same auth flow as the
+// browser auth page (a name, then the exact name again); plain `rt`
+// with no session saved does the same instead of erroring, so the
+// CLI can auth too.
 // Incoming images are saved to ~/retro/imgs/; the receiver answers a
 // Y/n prompt first, and the sender picks a file with the /send image
 // picker.
@@ -18,6 +22,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -130,6 +135,80 @@ func saveSession(sID string) {
 	os.WriteFile(sessionPath(), []byte(sID+"\n"), 0o644)
 }
 
+// authRequestPayload / authResponse mirror the server's
+// AuthRequestPayload / AuthResponse; verifyRequestPayload /
+// verifyResponse mirror VerifyRequestPayload / VerifyResponse.
+type authRequestPayload struct {
+	Name string `json:"name"`
+}
+
+type authResponse struct {
+	Token string `json:"token"`
+}
+
+type verifyRequestPayload struct {
+	Name  string `json:"name"`
+	Token string `json:"token"`
+}
+
+type verifyResponse struct {
+	SessionID string `json:"session_id"`
+	Message   string `json:"message"`
+}
+
+// postJSON posts a JSON body and decodes a JSON response. On a non-200
+// the server's plain-text error is the error, so the user sees what
+// the server said.
+func postJSON(url string, reqBody, respBody any) error {
+	data, err := json.Marshal(reqBody)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Post(url, "application/json", bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(resp.Body)
+		msg = bytes.TrimSpace(msg)
+		if len(msg) == 0 {
+			msg = []byte(resp.Status)
+		}
+		return fmt.Errorf("%s", string(msg))
+	}
+	return json.NewDecoder(resp.Body).Decode(respBody)
+}
+
+// createSession runs the browser auth page's flow from the command
+// line: request a token for the name, ask for the exact name again,
+// verify the pair. It returns the new session ID and exits on any
+// failure — a wrong re-type is the user's to retry, not the client's
+// to guess at.
+func createSession(baseURL, name string) string {
+	var auth authResponse
+	if err := postJSON(baseURL+"/api/auth/request", authRequestPayload{Name: name}, &auth); err != nil {
+		fmt.Fprintln(os.Stderr, "auth request:", err)
+		os.Exit(1)
+	}
+	// The server checks the exact name against the token, so ask for
+	// it again — in the auth page's own words. With no terminal there
+	// is nothing to re-type, so the name itself is verified.
+	retyped := name
+	if st, err := os.Stdin.Stat(); err == nil && (st.Mode()&os.ModeCharDevice) != 0 {
+		fmt.Print("Ok. Remember a moment ago you typed something in, do that again: ")
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		retyped = strings.TrimSpace(line)
+	}
+	var verified verifyResponse
+	if err := postJSON(baseURL+"/api/auth/verify", verifyRequestPayload{Name: retyped, Token: auth.Token}, &verified); err != nil {
+		fmt.Fprintln(os.Stderr, "auth verify:", err)
+		os.Exit(1)
+	}
+	return verified.SessionID
+}
+
 // randomNames is the pool for /name with no argument, the same idea as
 // the JS client's RANDOM_NAMES list.
 var randomNames = []string{
@@ -144,14 +223,12 @@ func randomNick() string {
 
 func main() {
 	nickFlag := flag.String("nick", "", "nickname to use")
+	authFlag := flag.Bool("auth", false, "create a new session via the auth flow")
 	flag.Parse()
 
-	// Session: a URL arg with an sID wins and is remembered in
-	// ~/retro/session; otherwise the saved session is reused, so
-	// plain `rt` connects straight back to the same room. The host
-	// comes from the URL when one is given, else the live VSMS
+	// Host: from the URL arg when one is given, else the live VSMS
 	// domain — this is the only host rt is used with.
-	var rawURL, sID, scheme, host string
+	var rawURL, scheme, host, urlSID string
 	if flag.NArg() >= 1 {
 		rawURL = flag.Arg(0)
 		u, err := url.Parse(rawURL)
@@ -160,33 +237,36 @@ func main() {
 			os.Exit(2)
 		}
 		scheme, host = u.Scheme, u.Host
-		sID = u.Query().Get("sID")
-		if sID != "" {
-			saveSession(sID)
-		}
-	}
-	if sID == "" {
-		sID = loadSession()
-	}
-	if sID == "" {
-		if rawURL != "" {
-			fmt.Fprintln(os.Stderr, "no sID in url (want .../rt/?sID=...)")
-		} else {
-			fmt.Fprintln(os.Stderr, "usage: rt [-nick name] ['<vsms url>?sID=...']  — uses the saved session when no URL is given")
-		}
-		os.Exit(2)
+		urlSID = u.Query().Get("sID")
 	}
 	if host == "" {
 		scheme, host = "https", "vsms.gameshiponline.com"
 	}
-	wsScheme := "wss"
-	if scheme == "http" {
-		wsScheme = "ws"
-	}
-	wsURL := fmt.Sprintf("%s://%s/api/ws?sID=%s", wsScheme, host, sID)
 	baseURL := fmt.Sprintf("%s://%s", scheme, host)
 
+	// Session: a URL arg with an sID wins and is remembered in
+	// ~/retro/session; otherwise the saved session is reused, so
+	// plain `rt` connects straight back to the same room. -auth
+	// always creates a fresh session instead, and so does plain `rt`
+	// when there is no session to reuse — the CLI can auth too, the
+	// same way the browser auth page does.
+	var sID string
+	needAuth := *authFlag
+	if !needAuth {
+		sID = urlSID
+		if sID != "" {
+			saveSession(sID)
+		} else {
+			sID = loadSession()
+			if sID == "" {
+				needAuth = true
+			}
+		}
+	}
+
 	// Nickname: flag wins, then the remembered file, then ask, then guest.
+	// The auth flow uses this same name: when it has to be asked for a
+	// new session, it is asked for in the auth page's own words.
 	nick := *nickFlag
 	if nick == "" {
 		nick = loadNick()
@@ -195,7 +275,11 @@ func main() {
 		// Only ask when stdin is a terminal; otherwise asking would
 		// block forever on a pipe with no input.
 		if st, err := os.Stdin.Stat(); err == nil && (st.Mode()&os.ModeCharDevice) != 0 {
-			fmt.Print("Nickname: ")
+			if needAuth {
+				fmt.Print("I need a name or keyword or passphrase (don't forget this): ")
+			} else {
+				fmt.Print("Nickname: ")
+			}
 			line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 			nick = strings.TrimSpace(line)
 		}
@@ -203,6 +287,19 @@ func main() {
 	if nick == "" {
 		nick = "guest"
 	}
+
+	if needAuth {
+		// Create a new session the way the browser auth page does,
+		// then remember it like any other session.
+		sID = createSession(baseURL, nick)
+		saveSession(sID)
+	}
+
+	wsScheme := "wss"
+	if scheme == "http" {
+		wsScheme = "ws"
+	}
+	wsURL := fmt.Sprintf("%s://%s/api/ws?sID=%s", wsScheme, host, sID)
 
 	// Connect and run the handshake before the TUI starts, so a failure
 	// is a plain error on stderr instead of a torn-down screen.
