@@ -3,14 +3,17 @@
 //
 // Usage:
 //
-//	rt [-nick name] 'https://vsms.gameshiponline.com/rt/?sID=...'
+//	rt [-nick name] ['https://vsms.gameshiponline.com/rt/?sID=...']
 //
 // The URL is only used for its host and its sID; the client then speaks
 // the same WebSocket protocol as RetroTerm. The nickname is remembered
 // in ~/retro/nick (the Go equivalent of the JS client's localStorage
-// settings) and reused across sessions. Incoming images are saved to
-// ~/retro/imgs/; the receiver answers a Y/n prompt first, and the
-// sender picks a file with the /send image picker.
+// settings) and reused across sessions, and the session ID is remembered
+// the same way in ~/retro/session, so plain `rt` with no URL reconnects
+// to the same room; a URL with a new sID replaces the saved one.
+// Incoming images are saved to ~/retro/imgs/; the receiver answers a
+// Y/n prompt first, and the sender picks a file with the /send image
+// picker.
 package main
 
 import (
@@ -106,6 +109,27 @@ func saveNick(nick string) {
 	os.WriteFile(nickPath(), []byte(nick+"\n"), 0o644)
 }
 
+// sessionPath is where the remembered session ID lives: the Go
+// equivalent of the JS client keeping its sID in localStorage, so
+// plain `rt` with no URL reconnects to the same room. A URL with a
+// new sID replaces the saved one.
+func sessionPath() string { return filepath.Join(homeDir(), "retro", "session") }
+
+func loadSession() string {
+	b, err := os.ReadFile(sessionPath())
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func saveSession(sID string) {
+	if err := os.MkdirAll(filepath.Dir(sessionPath()), 0o755); err != nil {
+		return
+	}
+	os.WriteFile(sessionPath(), []byte(sID+"\n"), 0o644)
+}
+
 // randomNames is the pool for /name with no argument, the same idea as
 // the JS client's RANDOM_NAMES list.
 var randomNames = []string{
@@ -121,27 +145,46 @@ func randomNick() string {
 func main() {
 	nickFlag := flag.String("nick", "", "nickname to use")
 	flag.Parse()
-	if flag.NArg() < 1 {
-		fmt.Fprintln(os.Stderr, "usage: rt [-nick name] '<vsms url>?sID=...'")
-		os.Exit(2)
+
+	// Session: a URL arg with an sID wins and is remembered in
+	// ~/retro/session; otherwise the saved session is reused, so
+	// plain `rt` connects straight back to the same room. The host
+	// comes from the URL when one is given, else the live VSMS
+	// domain — this is the only host rt is used with.
+	var rawURL, sID, scheme, host string
+	if flag.NArg() >= 1 {
+		rawURL = flag.Arg(0)
+		u, err := url.Parse(rawURL)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "bad url:", err)
+			os.Exit(2)
+		}
+		scheme, host = u.Scheme, u.Host
+		sID = u.Query().Get("sID")
+		if sID != "" {
+			saveSession(sID)
+		}
 	}
-	rawURL := flag.Arg(0)
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "bad url:", err)
-		os.Exit(2)
-	}
-	sID := u.Query().Get("sID")
 	if sID == "" {
-		fmt.Fprintln(os.Stderr, "no sID in url (want .../rt/?sID=...)")
+		sID = loadSession()
+	}
+	if sID == "" {
+		if rawURL != "" {
+			fmt.Fprintln(os.Stderr, "no sID in url (want .../rt/?sID=...)")
+		} else {
+			fmt.Fprintln(os.Stderr, "usage: rt [-nick name] ['<vsms url>?sID=...']  — uses the saved session when no URL is given")
+		}
 		os.Exit(2)
+	}
+	if host == "" {
+		scheme, host = "https", "vsms.gameshiponline.com"
 	}
 	wsScheme := "wss"
-	if u.Scheme == "http" {
+	if scheme == "http" {
 		wsScheme = "ws"
 	}
-	wsURL := fmt.Sprintf("%s://%s/api/ws?sID=%s", wsScheme, u.Host, sID)
-	baseURL := fmt.Sprintf("%s://%s", u.Scheme, u.Host)
+	wsURL := fmt.Sprintf("%s://%s/api/ws?sID=%s", wsScheme, host, sID)
+	baseURL := fmt.Sprintf("%s://%s", scheme, host)
 
 	// Nickname: flag wins, then the remembered file, then ask, then guest.
 	nick := *nickFlag
