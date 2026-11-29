@@ -103,6 +103,11 @@ type model struct {
 
 type wsMsg struct{ cm chatMessage }
 type wsErr struct{ err error }
+
+// logonMsg fires once at startup (Init) so the client checks for
+// unread mail on first logon, the same as after a rename — or, for
+// a guest nickname, shows the identify note instead.
+type logonMsg struct{}
 type tickMsg time.Time
 
 // flagFetching marks a nick whose /whois flag fetch is in flight, so a
@@ -362,7 +367,10 @@ func newModel(c *client, sessionID, baseURL, nick string, early, history []chatM
 }
 
 func (m model) Init() tea.Cmd {
-	return tickHeartbeat()
+	return tea.Batch(
+		tickHeartbeat(),
+		func() tea.Msg { return logonMsg{} },
+	)
 }
 
 func tickHeartbeat() tea.Cmd {
@@ -715,6 +723,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Heartbeat, the same PING|nick the JS client sends.
 		m.sendRaw("PING|" + m.myNick)
 		return m, tickHeartbeat()
+
+	case logonMsg:
+		// First logon: a guest nickname gets the identify note;
+		// anyone else gets their unread mail checked, the same
+		// as after a rename.
+		if isGuestNick(m.myNick) {
+			m.guestNote()
+		} else {
+			m.checkMail()
+		}
+		return m, nil
 
 	case wsMsg:
 		cmd := m.handleIncoming(msg.cm, false)

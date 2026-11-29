@@ -54,7 +54,7 @@ func isReviewShortcut(trimmed string) bool {
 // from a word that merely ends in "?" and is not a command.
 func isSlashCommand(s string) bool {
 	switch s {
-	case "/help", "/h", "/name", "/im", "/send", "/s", "/message", "/msg",
+	case "/help", "/h", "/name", "/nick", "/im", "/send", "/s", "/message", "/msg",
 		"/mail", "/me", "/emote", "/em", "/echo", "/whoami", "/alone",
 		"/time", "/history", "/invite", "/i", "/roll", "/flip", "/fortune",
 		"/8ball", "/uptime", "/version", "/about", "/clear", "/home",
@@ -89,6 +89,36 @@ var eightBall = []string{
 
 func (m *model) isGuest() bool {
 	return strings.HasPrefix(m.myNick, "guest")
+}
+
+// isGuestNick reports whether nick is a guest nickname: "guest"
+// exactly, or "guest_N" for any number (guest_1, guest_2, ...).
+// This is the strict definition for the identify note; the server
+// only ever assigns guest or guest_N.
+func isGuestNick(nick string) bool {
+	if nick == "guest" {
+		return true
+	}
+	if !strings.HasPrefix(nick, "guest_") {
+		return false
+	}
+	rest := nick[len("guest_"):]
+	if rest == "" {
+		return false
+	}
+	for _, r := range rest {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// guestNote prints the identify note for a guest nickname: the
+// instruction line bold, the /name command line plain.
+func (m *model) guestNote() {
+	m.addLine(renderInline("**Please identify yourself:-**", styleSys))
+	m.addLine(styleSys.Render("/name your_name"))
 }
 
 // splitRecipient splits "recipient, rest" on the first comma, the way
@@ -284,7 +314,7 @@ func (m *model) handleInput(text string) tea.Cmd {
 	switch cmd {
 	case "/help", "/h":
 		m.cmdHelp()
-	case "/name":
+	case "/name", "/nick":
 		m.cmdName(rest)
 	case "/im":
 		m.cmdIM(rest)
@@ -353,6 +383,7 @@ func (m *model) cmdHelp() {
 	m.addLine(styleSys.Render("Available commands:"))
 	for _, l := range []string{
 		"/name [new] - change nickname (empty picks a random one)",
+		"/nick [new] - same as /name",
 		"/profile [bio] - set your profile bio (empty to view)",
 		"/whoami - your nickname and session",
 		"/whois [nick] - look up a user's info",
@@ -1224,6 +1255,18 @@ func (m *model) handleIncoming(cm chatMessage, quiet bool) tea.Cmd {
 			m.myNick = newNick
 			saveNick(newNick)
 			m.addLine(styleSys.Render("You are now known as " + newNick + "."))
+			// A rename to a new nickname reads that nickname's
+			// mail, the same as the JS client; a rename to a
+			// guest nickname shows the identify note instead.
+			// Quiet (the connect-time burst) does neither — the
+			// logon check in Init covers first logon.
+			if !quiet {
+				if isGuestNick(newNick) {
+					m.guestNote()
+				} else {
+					m.checkMail()
+				}
+			}
 		} else if !quiet {
 			m.addLine(styleSys.Render("* " + oldNick + " is now known as " + newNick + "."))
 		}
